@@ -85,6 +85,7 @@ class FakeCar(CarTransport):
     def disconnect(self) -> None:
         with self._lock:
             self.connected = False
+            self.motion_enabled = False  # A link that comes back needs a person to turn motion on again.
             self._stop_locked("disconnected-stopped")
 
     def _stop_locked(self, outcome: str) -> None:
@@ -97,8 +98,18 @@ class FakeCar(CarTransport):
 
     def _expire(self, deadline: float) -> None:
         with self._lock:
-            if self.current.is_motion and self._deadline == deadline and time.monotonic() >= deadline:
+            if not self.current.is_motion or self._deadline != deadline:
+                return
+            left = deadline - time.monotonic()
+            if left <= 0:
                 self._stop_locked("lease-expired")
+            else:  # Woke early: without another timer the car would keep moving.
+                self._start_timer(left, deadline)
+
+    def _start_timer(self, seconds: float, deadline: float) -> None:
+        self._timer = threading.Timer(seconds, self._expire, (deadline,))
+        self._timer.daemon = True
+        self._timer.start()
 
     def state(self) -> Command:
         with self._lock:
@@ -127,9 +138,7 @@ class FakeCar(CarTransport):
             self._deadline = time.monotonic() + min(command.duration_ms, SAFETY_LEASE_MS) / 1000
             if self._timer is not None:
                 self._timer.cancel()
-            self._timer = threading.Timer(max(0, self._deadline - time.monotonic()), self._expire, (self._deadline,))
-            self._timer.daemon = True
-            self._timer.start()
+            self._start_timer(max(0, self._deadline - time.monotonic()), self._deadline)
             self._record(command, "accepted")
             return True
 

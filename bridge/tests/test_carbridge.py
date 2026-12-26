@@ -5,7 +5,70 @@ import time
 import unittest
 from unittest.mock import patch
 
-from carbridge import Command, FakeCar, HttpCar, Intent, IntentError, TransportError, parse_text_intent, suggest_intent
+from carbridge import (Command, FakeCar, HttpCar, Intent, IntentError, SafetyGate,
+                       TransportError, parse_text_intent, suggest_intent)
+
+
+class SafetyGateTests(unittest.TestCase):
+    def command(self, **overrides):
+        command = {"intent": "forward", "speed": .5, "duration_ms": 100, "seq": 1}
+        command.update(overrides)
+        return command
+
+    def test_starts_stopped_and_requires_enable(self):
+        gate = SafetyGate()
+        self.assertEqual(gate.motor_state(), {"moving": False, "intent": "stop", "speed": 0})
+        gate.handle(self.command(), 0)
+        self.assertFalse(gate.motor_state()["moving"])
+        gate.enable(1)
+        gate.handle(self.command(), 1)
+        self.assertEqual(gate.motor_state(), {"moving": True, "intent": "forward", "speed": .5})
+
+    def test_deadlines_are_inclusive_and_rejections_do_not_refresh(self):
+        gate = SafetyGate()
+        gate.enable(0)
+        gate.handle(self.command(duration_ms=900), 0)
+        gate.handle(self.command(seq=1, duration_ms=900), 499)  # replay
+        gate.tick(500)
+        self.assertFalse(gate.motor_state()["moving"])
+        gate.handle(self.command(seq=2, duration_ms=100), 600)
+        gate.tick(700)
+        self.assertFalse(gate.motor_state()["moving"])
+
+    def test_invalid_values_do_not_move_or_raise(self):
+        gate = SafetyGate()
+        gate.enable(0)
+        for bad in (
+            self.command(speed=True), self.command(speed=float("nan")),
+            self.command(duration_ms=True), self.command(seq=True),
+            self.command(intent="fly"), self.command(intent=[]), {"intent": "forward"},
+        ):
+            gate.handle(bad, 0)
+            self.assertFalse(gate.motor_state()["moving"])
+
+    def test_disconnect_reconnect_and_sequence_watermark(self):
+        gate = SafetyGate()
+        gate.enable(0)
+        gate.handle(self.command(seq=8), 0)
+        gate.disconnect(1)
+        self.assertFalse(gate.motor_state()["moving"])
+        gate.reconnect(2)
+        gate.handle(self.command(seq=9), 2)
+        self.assertFalse(gate.motor_state()["moving"])
+        gate.enable(3)
+        gate.handle(self.command(seq=8), 3)
+        self.assertFalse(gate.motor_state()["moving"])
+        gate.handle(self.command(seq=9), 3)
+        self.assertTrue(gate.motor_state()["moving"])
+
+    def test_stop_overrides_everything_without_lowering_sequence(self):
+        gate = SafetyGate()
+        gate.enable(0)
+        gate.handle(self.command(seq=5), 0)
+        gate.handle({"intent": "stop", "seq": 1}, 1)
+        self.assertEqual(gate.motor_state(), {"moving": False, "intent": "stop", "speed": 0})
+        gate.handle(self.command(seq=5), 2)
+        self.assertFalse(gate.motor_state()["moving"])
 
 
 class IntentTests(unittest.TestCase):

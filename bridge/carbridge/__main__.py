@@ -22,13 +22,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--host requires --commands")
     commands = args.fake if args.fake is not None else args.commands
     car = FakeCar() if args.fake is not None else HttpCar(args.host)
+    controller = CarController(car)
     if args.enable_motion or args.fake is not None:
-        car.enable_motion()
+        controller.enable_motion()
     if args.host:
         print("WARNING: wheels must be off the ground before motion is enabled.", file=sys.stderr)
     try:
         for part in commands.split(";"):
-            CarController(car).run(parse_text_intent(part.strip()))
+            controller.run(parse_text_intent(part.strip()))
     except (IntentError, TransportError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

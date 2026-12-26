@@ -15,6 +15,10 @@ The real-car command prints a wheels-off-ground warning and can't run without `-
 - Durations are integers from 1 to 1500 ms. Speeds are integers 1 to 8. `stop` is exactly zero duration.
 - Each movement command has a 400 ms dead-man lease. `CarController` refreshes it while an intent is running, and always sends a stop in `finally`.
 - Reconnecting leaves motion disabled. Neither transport replays an earlier movement.
+- Every command goes through `SafetyGate` first. It refuses bad numbers (infinities, booleans, text, huge integers), repeated or old sequence numbers, and anything after 500 ms of silence.
+- A link that drops, even if it comes back between two commands, disarms the car. Someone has to enable motion again, and `run` raises an error so it isn't silent.
+- Speed 0 counts as a stop.
+- **Known gap:** the firmware can't yet tell an old command from a new one. A move that was stuck in the network could reach a real car after a stop.
 - `parse_text_intent` accepts only `forward 500`, optionally `speed 1` through `speed 8`, or `stop`. It won't infer intent from ordinary language. `suggest_intent` can connect a local model, but validates its output through the same rules.
 - `FakeCar` is the only test endpoint. Tests never use a real device or network.
 
