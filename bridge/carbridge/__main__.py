@@ -5,7 +5,7 @@ import sys
 
 from .controller import CarController
 from .intents import IntentError, parse_text_intent
-from .transport import FakeCar, HttpCar, TransportError
+from .transport import FakeCar, NumberedHttpCar, TransportError
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,16 +20,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--host requires --enable-motion. Wheels must be off the ground before testing.")
     if args.host and not args.commands:
         parser.error("--host requires --commands")
-    commands = args.fake if args.fake is not None else args.commands
-    car = FakeCar() if args.fake is not None else HttpCar(args.host)
-    controller = CarController(car)
-    if args.enable_motion or args.fake is not None:
-        controller.enable_motion()
     if args.host:
         print("WARNING: wheels must be off the ground before motion is enabled.", file=sys.stderr)
     try:
-        for part in commands.split(";"):
-            controller.run(parse_text_intent(part.strip()))
+        # Read every command first: a typo must not touch the car, not even to claim it.
+        parts = (args.fake if args.fake is not None else args.commands).split(";")
+        commands = [parse_text_intent(part.strip()) for part in parts]
+        controller = CarController(FakeCar() if args.fake is not None else NumberedHttpCar(args.host))
+        controller.enable_motion()
+        for command in commands:
+            controller.run(command)
     except (IntentError, TransportError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2

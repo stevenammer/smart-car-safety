@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
+from http.client import HTTPException
 import json
 import random
 import threading
 import time
 from typing import TextIO
-from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -148,6 +148,9 @@ class HttpCar(CarTransport):
 
     This intentionally has no discovery or reconnect replay. An operator must
     explicitly re-enable motion after any connection failure or reconnect.
+
+    This is the older, unnumbered protocol. Firmware with sessions refuses its
+    moves (its stops still work). Use NumberedHttpCar there.
     """
 
     def __init__(self, host: str, *, timeout: float = 1.0, log: TextIO | None = None) -> None:
@@ -160,12 +163,16 @@ class HttpCar(CarTransport):
         self.connected = True
         self.motion_enabled = False
 
-    def _post(self, name: str, value: int) -> None:
-        query = urlencode({"var": name, "val": value})
+    def _drive(self, value: int) -> None:
+        self._post("car", value)
+
+    def _post(self, name: str, value: int, **extra: int) -> str:
+        query = urlencode({"var": name, "val": value, **extra})
         request = Request(f"http://{self.host}/control?{query}", method="POST", headers={"X-Car": "1"})
         with urlopen(request, timeout=self.timeout) as response:  # nosec B310: caller explicitly opts into a LAN host
             if not 200 <= response.status < 300:
                 raise TransportError(f"firmware returned HTTP {response.status}")
+            return response.read(32).decode("ascii", "replace") if name == "claim" else ""
 
     def send(self, command: Command) -> bool:
         command = validate_command(command)
@@ -176,8 +183,8 @@ class HttpCar(CarTransport):
             # Firmware speed is explicitly 0..8, then direction is 1..5.
             if command.is_motion:
                 self._post("speed", command.speed)
-            self._post("car", _FIRMWARE_VALUES[command.intent])
-        except (URLError, OSError, TimeoutError) as exc:
+            self._drive(_FIRMWARE_VALUES[command.intent])
+        except (OSError, HTTPException) as exc:  # includes the car refusing a late or unclaimed move
             self.connected = False
             self.motion_enabled = False
             if command.intent is Intent.STOP:
@@ -187,3 +194,42 @@ class HttpCar(CarTransport):
             raise TransportError("car connection failed; motion remains disabled") from exc
         self._record(command, "accepted")
         return True
+
+
+class NumberedHttpCar(HttpCar):
+    """HttpCar for firmware that refuses late commands.
+
+    Enabling motion claims the car. Every command then carries that session and
+    a rising number, so a move that was stuck in the network is refused.
+    """
+
+    def __init__(self, host: str, *, timeout: float = 1.0, log: TextIO | None = None) -> None:
+        super().__init__(host, timeout=timeout, log=log)
+        self._session: int | None = None  # given by the car when it is claimed
+        self._number = 0
+
+    def reconnect(self) -> None:
+        super().reconnect()
+        self._session = None
+
+    def enable_motion(self) -> None:
+        """Claim the car. It stops, and refuses moves from anyone who claimed it earlier."""
+        self.motion_enabled = False
+        self._session = None
+        try:
+            reply = self._post("claim", 1)
+        except (OSError, HTTPException) as exc:
+            self.connected = False
+            raise TransportError("could not claim the car; motion remains disabled") from exc
+        if not (reply.isascii() and reply.isdigit() and 0 < int(reply) < 2**32):
+            raise TransportError("the car did not return a session number; is its firmware up to date?")
+        self._session, self._number = int(reply), 0
+        self.connected = True
+        self.motion_enabled = True
+
+    def _drive(self, value: int) -> None:
+        if self._session is None:  # Only a stop gets here without a claim, and the car always accepts it.
+            super()._drive(value)
+            return
+        self._number += 1
+        self._post("car", value, s=self._session, n=self._number)

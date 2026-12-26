@@ -7,3 +7,9 @@ The maker's code isn't copied here (their repo has no licence): https://github.c
 Status: the logic is tested on a computer, and the full improved sketch compiles. **It has never run on a car.**
 
     g++ -std=c++11 -I. test_safety.cpp -o t && ./t
+
+The car also refuses late commands: a controller claims it, every move carries a rising number, and anything older than the last command seen is ignored. A stop always works. `safety.h` holds that logic, and `bridge/` is a Python client for it:
+
+    cd bridge && python3 -m unittest discover -s tests
+
+Some of those tests compile `safety.h` and drive it over local HTTP.
