@@ -1,0 +1,22 @@
+# KS5017 video car review
+
+Line numbers refer to the unchanged files in `4_VideoCar/`. The main risk is a lost stop command. There's no evidence here that the separate motor controller expires old commands.
+
+## Motion and access
+
+- **Lost browser or Wi-Fi.** `app_server.h:375-376,404-428` handles releases but sends only changes. A lost release, closed tab or missed keyup can leave the last output active. Lines 256-309 write the motors directly. `4_VideoCar.ino:109-133,149-154` checks station connectivity only during setup and sleeps a second in the loop. The improved page renews a held direction every 100 ms with at most one drive request outstanding. Release, cancellation, lost capture, blur and page exit request a stop. The loop independently clears motion at 500 ms since the last accepted drive command or when the AP has no client or the station loses connection. Settings can't extend the timer. A delayed drive request can still arrive after release. Timing starts at receipt.
+- **Boot and reset.** `4_VideoCar.ino:52-56,93-97,116-119` opens I2C but never stops before possible camera failure or an indefinite connection wait. `SetMotor.h:22-27,65-72` ignores write errors. The improved sketch writes all four registers to zero before camera or Wi-Fi setup and retries failed stops. Brownout detection stays enabled. The disable line at `4_VideoCar.ino:53` was commented out. Software can't guarantee a stop during reset, a CPU hang or a broken bus. A hardware enable that defaults off or a timeout on the helper chip would cover those gaps. The 5 ms loop delay, scheduling and I2C add latency beyond the timeout threshold.
+- **Speed.** `app_server.h:231,246-266,276-302,377-378` already clamps speed to 0 through 8 and straight outputs to 255. Trim can drive one wheel at zero and turns always use 150. `SetMotor.h:29-63` also has full-power helpers with different polarity from the web commands. The improved sketch preserves web polarity, rejects invalid settings, caps every wheel at 160/255 after trim and stops at zero. The cap is an uncalibrated starting point.
+- **Access.** `4_VideoCar.ino:15-21,111-112,125-126` contains credentials and prints passwords. Replace any exposed passwords. Copy `4_VideoCar_improved/secrets.example.h` to ignored `secrets.h` and fill in private values. Empty placeholders prevent startup of the network. `app_server.h:196-231,317,333,458-462,480-491` exposes unauthenticated control by GET, wildcard CORS and public camera routes. The new page uses POST with a custom header and no wildcard CORS to limit cross-origin browser commands. Anyone on the network can still view video or issue commands with their own client. Use an isolated private network.
+
+## Camera and responsiveness
+
+- `4_VideoCar.ino:61,82-91,98-100` already uses QVGA (320 x 240) in both branches. The second size assignment changes nothing. Two PSRAM buffers can queue older frames and the config leaves fields uninitialized. The improved sketch zero-initializes it, keeps QVGA as the maximum, uses JPEG quality 16 for smaller frames at some cost in detail, and requests the latest frame with two PSRAM buffers. Without PSRAM it uses one DRAM buffer.
+- `app_server.h:132-181,480-491` already runs the blocking MJPEG loop on a separate server on port 81. Slow sends still occupy a buffer and share bandwidth. Still capture on the control server can delay commands while acquiring or sending a frame (lines 45-77,484). The split remains, per-frame serial logging is removed and the motor timeout runs independently of HTTP.
+- `4_VideoCar.ino:109-133` leaves Wi-Fi power saving at its default. The improved sketch requests sleep off in both modes to reduce station wake delays at the cost of potential extra power use. No latency or power measurements were made.
+
+## Offline verification
+
+From this directory run `g++ -std=c++11 -Wall -Wextra -Werror -pedantic test_safety.cpp -o /tmp/car_safety && /tmp/car_safety`. The host tests passed for initial stop, 499/500 ms, renewal, disconnect and reconnect, stop and invalid commands, timer rollover and wheel limits. A Node simulation with mocked requests also passed hold, release, cancellation, focus loss and hidden-page checks.
+
+Both sketches were later compiled (not flashed) for ESP32 Arduino 2.0.12 by Claude Code. The camera, HTTP server, Wi-Fi and I2C integrations, actual wheel direction and physical stopping time remain unverified. No network, flashing or device access was used.
